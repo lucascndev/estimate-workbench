@@ -9,6 +9,30 @@ const PORT = process.env.PORT || 3000;
 
 app.use(express.static("public"));
 
+// Cache successful responses per ticker so repeated lookups don't re-hit
+// Yahoo (which rate-limits aggressively with plain-text 429 responses).
+const CACHE_TTL_MS = 5 * 60 * 1000;
+const cache = new Map(); // ticker -> { at, payload }
+
+const isRateLimit = (err) =>
+  err?.message?.includes("Too Many Requests") || err?.response?.status === 429;
+
+// Yahoo's edge 429s the library's default "yahoo-finance2/x.y.z" User-Agent
+// outright; a browser UA is accepted.
+const YF_OPTS = {
+  fetchOptions: {
+    headers: {
+      "User-Agent":
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+    },
+  },
+};
+
+// After Yahoo 429s us, stop hitting it for a while — more traffic only
+// extends the block.
+const COOLDOWN_MS = 60 * 1000;
+let rateLimitedUntil = 0;
+
 const toB = (v) => (v === null || v === undefined || isNaN(v) ? null : v / 1e9);
 const numOrNull = (v) =>
   v === null || v === undefined || isNaN(Number(v)) ? null : Number(v);
@@ -16,10 +40,10 @@ const numOrNull = (v) =>
 /**
  * GET /api/stock/:ticker
  * One call returns everything the workbench needs:
- * { ticker, name, currency, price, priceAsOf, ttmEps, ltGrowthPct,
+ * { ticker, name, currency, price, priceAsOf, ttmEps, fwdEps, ltGrowthPct,
+ *   marketCapB, low52, high52, divYieldPct, avgRating,
  *   history: [{label, eps, revenueB}],        // past fiscal years, actuals
- *   fiscalYears: [{label, eps, revenueB}],    // current + next FY consensus
- *   quarters: [{label, eps, revenueB}] }      // current + next quarter consensus
+ *   fiscalYears: [{label, eps, revenueB}] }   // current + next FY consensus
  */
 app.get("/api/stock/:ticker", async (req, res) => {
   const ticker = String(req.params.ticker || "").trim().toUpperCase();
@@ -27,20 +51,40 @@ app.get("/api/stock/:ticker", async (req, res) => {
     return res.status(400).json({ error: "Invalid ticker." });
   }
 
+  const cached = cache.get(ticker);
+  if (cached && Date.now() - cached.at < CACHE_TTL_MS) {
+    return res.json(cached.payload);
+  }
+
+  if (Date.now() < rateLimitedUntil) {
+    if (cached) return res.json(cached.payload);
+    const waitS = Math.ceil((rateLimitedUntil - Date.now()) / 1000);
+    return res.status(429).json({
+      error: `Yahoo Finance is rate-limiting requests — try again in ~${waitS}s.`,
+    });
+  }
+
   try {
     const fiveYearsAgo = new Date(Date.now() - 5.5 * 365 * 24 * 3600 * 1000);
 
-    const [quote, summary, fundamentals] = await Promise.all([
-      yahooFinance.quote(ticker),
-      yahooFinance.quoteSummary(ticker, { modules: ["earningsTrend"] }),
-      yahooFinance
-        .fundamentalsTimeSeries(ticker, {
-          period1: fiveYearsAgo,
-          type: "annual",
-          module: "financials",
-        })
-        .catch(() => null), // history is nice-to-have; don't fail the request
-    ]);
+    // Sequential, not Promise.all — a three-request burst per lookup is what
+    // trips Yahoo's rate limiter.
+    const quote = await yahooFinance.quote(ticker, {}, YF_OPTS);
+    const summary = await yahooFinance.quoteSummary(
+      ticker,
+      { modules: ["earningsTrend"] },
+      YF_OPTS,
+    );
+    const fundamentals = await yahooFinance
+      .fundamentalsTimeSeries(
+        ticker,
+        { period1: fiveYearsAgo, type: "annual", module: "financials" },
+        YF_OPTS,
+      )
+      .catch((err) => {
+        if (isRateLimit(err)) rateLimitedUntil = Date.now() + COOLDOWN_MS;
+        return null; // history is nice-to-have; don't fail the request
+      });
 
     if (!quote || quote.regularMarketPrice === undefined) {
       return res.status(404).json({ error: "Ticker not found on Yahoo Finance." });
@@ -54,6 +98,12 @@ app.get("/api/stock/:ticker", async (req, res) => {
     const priceAsOf = quote.regularMarketTime
       ? new Date(quote.regularMarketTime).toISOString().slice(0, 10)
       : null;
+    const fwdEps = numOrNull(quote.epsForward);
+    const marketCapB = toB(numOrNull(quote.marketCap));
+    const low52 = numOrNull(quote.fiftyTwoWeekLow);
+    const high52 = numOrNull(quote.fiftyTwoWeekHigh);
+    const divYieldPct = numOrNull(quote.trailingAnnualDividendYield);
+    const avgRating = quote.averageAnalystRating || null;
 
     // ---- estimates block (earningsTrend) ----
     // Yahoo periods: 0q = current quarter, +1q = next quarter,
@@ -65,12 +115,6 @@ app.get("/api/stock/:ticker", async (req, res) => {
     const fyLabel = (t) => {
       const d = t?.endDate ? new Date(t.endDate) : null;
       return d ? `FY${d.getFullYear()}` : null;
-    };
-    const qLabel = (t) => {
-      const d = t?.endDate ? new Date(t.endDate) : null;
-      if (!d) return null;
-      const q = Math.floor(d.getMonth() / 3) + 1;
-      return `Q${q} ${d.getFullYear()}`;
     };
     const estRow = (t, labelFn) =>
       t
@@ -84,11 +128,6 @@ app.get("/api/stock/:ticker", async (req, res) => {
     const fiscalYears = [
       estRow(byPeriod["0y"], fyLabel),
       estRow(byPeriod["+1y"], fyLabel),
-    ].filter((r) => r && r.label && (r.eps !== null || r.revenueB !== null));
-
-    const quarters = [
-      estRow(byPeriod["0q"], qLabel),
-      estRow(byPeriod["+1q"], qLabel),
     ].filter((r) => r && r.label && (r.eps !== null || r.revenueB !== null));
 
     const ltGrowthPct =
@@ -113,26 +152,41 @@ app.get("/api/stock/:ticker", async (req, res) => {
       history = history.filter((r) => !estLabels.has(r.label));
     }
 
-    res.json({
+    const payload = {
       ticker,
       name,
       currency,
       price,
       priceAsOf,
       ttmEps,
+      fwdEps,
       ltGrowthPct,
+      marketCapB,
+      low52,
+      high52,
+      divYieldPct: divYieldPct !== null ? divYieldPct * 100 : null,
+      avgRating,
       history,
       fiscalYears,
-      quarters,
       sources: ["yahoo: quote", "yahoo: earningsTrend", "yahoo: fundamentals"],
       asOf: new Date().toISOString().slice(0, 10),
-    });
+    };
+    cache.set(ticker, { at: Date.now(), payload });
+    res.json(payload);
   } catch (err) {
+    console.error(`[/api/stock/${ticker}]`, err?.message || err);
+    if (isRateLimit(err)) {
+      rateLimitedUntil = Date.now() + COOLDOWN_MS;
+      // Serve stale data if we have it rather than failing outright.
+      if (cached) return res.json(cached.payload);
+      return res.status(429).json({
+        error: "Yahoo Finance is rate-limiting requests — wait a minute and try again.",
+      });
+    }
     const msg =
       err?.message?.includes("Not Found") || err?.name === "HTTPError"
         ? "Ticker not found on Yahoo Finance."
         : "Yahoo Finance request failed — try again.";
-    console.error(`[/api/stock/${ticker}]`, err?.message || err);
     res.status(502).json({ error: msg });
   }
 });
