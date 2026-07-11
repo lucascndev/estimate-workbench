@@ -1,0 +1,19 @@
+{
+  "name": "ew1-estimate-workbench",
+  "version": "1.0.0",
+  "description": "EW-1 — a Teenage Engineering-styled stock estimate workbench. Analyst EPS/revenue consensus from Yahoo Finance, editable assumptions, forward P/E / PEG pricing engine.",
+  "type": "module",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "express": "^4.19.2",
+    "yahoo-finance2": "2.13.3"
+  },
+  "license": "MIT"
+}
