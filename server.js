@@ -104,6 +104,7 @@ app.get("/api/stock/:ticker", async (req, res) => {
     const high52 = numOrNull(quote.fiftyTwoWeekHigh);
     const divYieldPct = numOrNull(quote.trailingAnnualDividendYield);
     const avgRating = quote.averageAnalystRating || null;
+    const shares = numOrNull(quote.sharesOutstanding);
 
     // ---- estimates block (earningsTrend) ----
     // Yahoo periods: 0q = current quarter, +1q = next quarter,
@@ -166,6 +167,7 @@ app.get("/api/stock/:ticker", async (req, res) => {
       high52,
       divYieldPct: divYieldPct !== null ? divYieldPct * 100 : null,
       avgRating,
+      shares,
       history,
       fiscalYears,
       sources: ["yahoo: quote", "yahoo: earningsTrend", "yahoo: fundamentals"],

@@ -10,7 +10,7 @@ EPS CAGR and revenue growth recompute live as you type.
 ```bash
 npm install
 npm start
-# → http://localhost:3000
+# → h@ttp://localhost:3000
 ```
 
 Requires Node 18+.

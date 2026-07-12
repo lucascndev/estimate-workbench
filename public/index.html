@@ -4,6 +4,10 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>EW–1 · Estimate Workbench</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="icon" href="/favicon-32.png" type="image/png" sizes="32x32">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<meta name="theme-color" content="#0C0C0B">
 <style>
   :root{
     --chassis:#0C0C0B;
@@ -91,7 +95,8 @@
 
   .m-screen{grid-column:span 8;display:flex;flex-direction:column}
   .screen{flex:1;background:var(--screen);border-radius:10px;padding:12px 16px;display:flex;
-    justify-content:space-between;align-items:center;gap:14px;box-shadow:inset 0 3px 10px rgba(0,0,0,.6)}
+    justify-content:space-between;align-items:center;gap:14px;box-shadow:inset 0 3px 10px rgba(0,0,0,.6);
+    position:relative;overflow:hidden}
   .screen .co{color:#8B8B82;font-size:10px;letter-spacing:.14em;text-transform:uppercase;
     overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:420px}
   .screen .px{color:var(--screen-txt);font-size:36px;font-weight:700;letter-spacing:.04em;
@@ -188,6 +193,31 @@
     display:flex;align-items:center;gap:5px}
   .legend i{width:10px;height:10px;border-radius:2px;flex:none}
 
+  /* ---------- loading ---------- */
+  .device.loading .dot{animation:led 1.6s ease-in-out infinite}
+  @keyframes led{0%,100%{opacity:1}50%{opacity:.35}}
+
+  button.fetch.loading{background:var(--orange);cursor:wait;min-width:100px;
+    animation:led 1.6s ease-in-out infinite}
+
+  .device.loading .screen .px{opacity:.45}
+  .device.loading .screen .co,.device.loading .screen .asof{opacity:.7}
+
+  .skel{display:inline-block;position:relative;overflow:hidden;background:var(--line);
+    border-radius:3px;height:8px;vertical-align:middle}
+  .skel::after{content:"";position:absolute;inset:0;
+    background:linear-gradient(90deg,transparent,rgba(255,255,255,.07),transparent);
+    animation:shimmer 1.8s ease-in-out infinite}
+  html[data-theme="light"] .skel::after{background:linear-gradient(90deg,transparent,rgba(255,255,255,.6),transparent)}
+  @keyframes shimmer{from{transform:translateX(-100%)}to{transform:translateX(100%)}}
+
+  svg .sk-b{fill:var(--line);animation:led 1.6s ease-in-out infinite}
+  svg .sk-t{fill:var(--grey)}
+
+  @media (prefers-reduced-motion:reduce){
+    .device.loading .dot,button.fetch.loading,.skel::after,svg .sk-b{animation:none}
+  }
+
   /* ---------- footer ---------- */
   .foot{grid-column:span 12;display:flex;flex-wrap:wrap;gap:6px 14px;align-items:baseline;
     padding:2px 4px 0;font-size:9px;color:var(--grey);letter-spacing:.04em;line-height:1.5}
@@ -250,21 +280,26 @@
     <div class="mod m-annual">
       <div class="mod-label">annual — history + estimates <span class="tag">A = actual</span><span class="tag orange">E = estimate</span></div>
       <table>
-        <thead><tr><th>Fiscal year</th><th>EPS</th><th>YoY</th><th>P/E</th><th>Rev (B)</th><th>YoY</th></tr></thead>
-        <tbody id="annualBody"><tr><td colspan="6" class="tbl-empty">Fetch a ticker to load history and consensus.</td></tr></tbody>
+        <thead><tr><th>Fiscal year</th><th>EPS</th><th>YoY</th><th>P/E</th><th>Rev (B)</th><th>YoY</th><th>Impl. px</th><th>Ret/yr</th></tr></thead>
+        <tbody id="annualBody"><tr><td colspan="8" class="tbl-empty">Fetch a ticker to load history and consensus.</td></tr></tbody>
       </table>
       <div class="tbl-actions">
         <button id="extendBtn" disabled>+ extend one FY</button>
+        <button id="removeBtn" disabled>− remove last FY</button>
       </div>
-      <div class="est-note">·E rows editable — P/E, pricing and charts recompute live. <b>Orange = your override</b>, double-click resets. P/E = current price ÷ that year's EPS.</div>
+      <div class="est-note">·E rows editable — P/E, pricing and charts recompute live. <b>Orange = your override</b>, double-click resets. P/E = current price ÷ that year's EPS. Impl. px = pricing-engine method &amp; multiple applied to that year; Ret/yr = annualized return from current price to that FY.</div>
     </div>
 
     <!-- PRICING -->
     <div class="mod m-price">
-      <div class="mod-label">pricing engine — fiscal-year EPS</div>
+      <div class="mod-label">pricing engine — fiscal-year estimates</div>
+      <div>
+        <div class="fk" style="margin-bottom:5px"><span class="k">valuation method</span></div>
+        <div class="basis" id="methodBtns"></div>
+      </div>
       <div class="fader-block">
-        <div class="fk"><span class="k">target fwd P/E</span><span class="v" id="peVal">20.0×</span></div>
-        <input type="range" id="peFader" min="5" max="60" step="0.5" value="20" aria-label="Target forward P/E">
+        <div class="fk"><span class="k" id="faderLbl">target fwd P/E</span><span class="v" id="peVal">20.0×</span></div>
+        <input type="range" id="peFader" min="5" max="60" step="0.5" value="20" aria-label="Target multiple">
       </div>
       <div>
         <div class="fk" style="margin-bottom:5px"><span class="k">EPS basis year</span></div>
@@ -342,8 +377,15 @@ const S = {
   marketCapB: null, low52: null, high52: null, divYieldPct: null, avgRating: null,
   hist: [],   // {label, eps, revenueB}                     — actuals, read-only
   fy: [],     // {label, eps, revenueB, eps0, rev0, ext}    — estimates, editable
-  sources: [], asOf: null,
-  targetPE: 20, basisIdx: 0
+  sources: [], asOf: null, shares: null,
+  method: "pe", targetPE: 20, targetPS: 5, targetPEG: 1.5, basisIdx: 0
+};
+
+/* valuation methods for the pricing engine fader */
+const METHODS = {
+  pe:  {name:"P/E",  lbl:"target fwd P/E", min:5,   max:60, step:0.5,  key:"targetPE",  fmtV:v=>v.toFixed(1)+"×"},
+  ps:  {name:"P/S",  lbl:"target P/S",     min:0.5, max:30, step:0.25, key:"targetPS",  fmtV:v=>v.toFixed(2)+"×"},
+  peg: {name:"PEG",  lbl:"target PEG",     min:0.25,max:4,  step:0.05, key:"targetPEG", fmtV:v=>v.toFixed(2)}
 };
 
 const $ = id => document.getElementById(id);
@@ -353,14 +395,110 @@ const num = v => (v===null||v===undefined||v==="") ? null : (isNaN(Number(v)) ? 
 const peOf = eps => (S.price && eps && eps>0) ? S.price/eps : null;
 const peTxt = eps => { const p = peOf(eps); return p ? fmt(p,1)+"×" : "—"; };
 
+/* shares outstanding — Yahoo value, else derived from mkt cap ÷ fetched price */
+const sharesOut = () => S.shares ??
+  ((S.marketCapB && S.priceFetched) ? S.marketCapB*1e9/S.priceFetched : null);
+
+/* EPS CAGR across the estimate years (falls back to Yahoo LT growth), in % */
+function epsCagr(){
+  const first = S.fy[0], last = S.fy[S.fy.length-1];
+  if(first && last && S.fy.length>1 && first.eps>0 && last.eps>0){
+    return (Math.pow(last.eps/first.eps, 1/(S.fy.length-1)) - 1) * 100;
+  }
+  return S.ltGrowthPct ?? null;
+}
+
+/* implied price for one estimate row under the active valuation method */
+function impliedFor(r){
+  if(!r) return null;
+  if(S.method==="pe")  return (r.eps>0) ? S.targetPE * r.eps : null;
+  if(S.method==="ps"){
+    const sh = sharesOut();
+    return (sh && r.revenueB>0) ? S.targetPS * (r.revenueB*1e9/sh) : null;
+  }
+  if(S.method==="peg"){
+    const g = epsCagr();
+    return (g!==null && g>0 && r.eps>0) ? S.targetPEG * g * r.eps : null;
+  }
+  return null;
+}
+
+/* rough years from today until that fiscal year's EPS is "in the price" */
+function yearsOut(label){
+  const yr = parseInt(String(label).replace(/\D/g,""),10);
+  if(isNaN(yr)) return 1;
+  return Math.max(yr - new Date().getFullYear() + 1, 1);
+}
+
+/* annualized share-price return from current price to implied, in % */
+function annRet(implied, years){
+  return (implied>0 && S.price>0 && years>0)
+    ? (Math.pow(implied/S.price, 1/years) - 1) * 100 : null;
+}
+
 const status = t => { $("statusLine").textContent = t; };
+
+/* ============ loading state ============ */
+function skeletonMetrics(){
+  $("metrics").innerHTML = Array.from({length:12},(_,i)=>
+    `<div class="metric">
+       <div class="k"><span class="skel" style="width:${46+(i*17)%38}%;height:6px"></span></div>
+       <div class="v"><span class="skel" style="width:${52+(i*29)%40}%;height:13px;margin:4px 0 3px"></span></div>
+       <div class="u"><span class="skel" style="width:${28+(i*13)%30}%;height:5px"></span></div>
+     </div>`).join("");
+}
+
+function skeletonTable(){
+  $("annualBody").innerHTML = Array.from({length:7},(_,i)=>{
+    const cell = w => `<td><span class="skel" style="width:${w}px"></span></td>`;
+    return `<tr>
+      <td><span class="skel" style="width:44px"></span></td>
+      ${cell(34)}${cell(28)}${cell(30)}${cell(38)}${cell(28)}${cell(34)}${cell(28)}
+    </tr>`;
+  }).join("");
+}
+
+function skeletonChart(svg, w){
+  const H=210, P={l:44,r:14,t:16,b:34}, n = Math.max(6, Math.round(w/62));
+  const bw = (w-P.l-P.r)/n;
+  let s = "";
+  for(let k=0;k<=3;k++){
+    const gy = P.t + (H-P.t-P.b)*k/3;
+    s += `<line x1="${P.l}" y1="${gy}" x2="${w-P.r}" y2="${gy}" stroke="var(--line)" stroke-dasharray="1 4"/>`;
+  }
+  for(let i=0;i<n;i++){
+    const h = 40 + ((i*53)%97);
+    s += `<rect class="sk-b" x="${P.l+i*bw+bw*0.22}" y="${H-P.b-h}" width="${bw*0.56}" height="${h}" rx="2" opacity=".35"/>`;
+  }
+  s += `<text class="sk-t" x="${w/2}" y="${P.t+10}" font-size="8" letter-spacing="2" text-anchor="middle">LOADING</text>`;
+  svg.innerHTML = s;
+}
+
+function setLoading(on, t){
+  document.querySelector(".device").classList.toggle("loading", on);
+  const btn = $("fetchBtn");
+  btn.classList.toggle("loading", on);
+  btn.disabled = on;
+  if(!on){
+    btn.textContent = "Fetch";
+    return;
+  }
+  btn.textContent = "Fetching";
+  $("extendBtn").disabled = true; $("removeBtn").disabled = true;
+  $("scrName").textContent = "LOADING · "+t;
+  $("scrCcy").textContent = "";
+  $("scrPrice").textContent = "---.--";
+  $("scrAsOf").textContent = "yahoo finance";
+  status("Fetching "+t+"…");
+  skeletonMetrics(); skeletonTable();
+  skeletonChart($("epsChart"),460); skeletonChart($("revChart"),460); skeletonChart($("growthChart"),940);
+}
 
 /* ============ data fetch (local Yahoo Finance API) ============ */
 async function doFetch(){
   const t = $("ticker").value.trim().toUpperCase();
   if(!t){ status("Enter a ticker first."); return; }
-  $("fetchBtn").disabled = true;
-  status("Fetching "+t+"…");
+  setLoading(true, t);
   $("pxOverride").value = ""; $("pxOverride").classList.remove("edited");
 
   try{
@@ -382,6 +520,7 @@ async function doFetch(){
     S.high52 = num(d.high52);
     S.divYieldPct = num(d.divYieldPct);
     S.avgRating = d.avgRating || null;
+    S.shares = num(d.shares);
     const mk = r => ({label:r.label, eps:num(r.eps), revenueB:num(r.revenueB), eps0:num(r.eps), rev0:num(r.revenueB), ext:false});
     S.hist = (d.history||[]).filter(r=>r&&r.label).map(r=>({label:r.label, eps:num(r.eps), revenueB:num(r.revenueB)}));
     S.fy   = (d.fiscalYears||[]).filter(r=>r&&r.label).map(mk);
@@ -393,13 +532,23 @@ async function doFetch(){
     status(S.ticker+" loaded · "+S.hist.length+" actual FY + "+S.fy.length+" estimate FY.");
     renderAll();
   }catch(e){
+    setLoading(false);
+    renderAll(); // restore previous data (or the empty state) under the skeletons
     status("Error: "+e.message);
   }finally{
-    $("fetchBtn").disabled = false;
+    setLoading(false);
   }
 }
 
-/* ============ extend one fiscal year ============ */
+/* ============ extend / remove fiscal years ============ */
+function removeFY(){
+  const last = S.fy[S.fy.length-1];
+  if(!last || !last.ext) return; // only user-extended (·X) years are removable
+  S.fy.pop();
+  if(S.basisIdx >= S.fy.length) S.basisIdx = S.fy.length-1;
+  renderAll();
+}
+
 function extendFY(){
   if(S.fy.length===0) return;
   const last = S.fy[S.fy.length-1];
@@ -418,11 +567,7 @@ function derived(){
   const d = {};
   d.pe = peOf(S.ttmEps);
   d.fwd = S.fy.map(r => peOf(r.eps));
-  const first = S.fy[0], last = S.fy[S.fy.length-1];
-  d.cagr = null;
-  if(first && last && S.fy.length>1 && first.eps>0 && last.eps>0){
-    d.cagr = (Math.pow(last.eps/first.eps, 1/(S.fy.length-1)) - 1) * 100;
-  } else if(S.ltGrowthPct){ d.cagr = S.ltGrowthPct; }
+  d.cagr = epsCagr();
   d.peg = (d.fwd[0] && d.cagr && d.cagr>0) ? d.fwd[0]/d.cagr : null;
   d.revG = null;
   if(S.fy.length>1 && S.fy[0].revenueB>0 && S.fy[1].revenueB>0){
@@ -430,8 +575,9 @@ function derived(){
   }
   const basis = S.fy[S.basisIdx] || null;
   d.basis = basis;
-  d.implied = (basis && basis.eps>0) ? S.targetPE * basis.eps : null;
+  d.implied = impliedFor(basis);
   d.upside = (d.implied!==null && S.price) ? (d.implied/S.price - 1)*100 : null;
+  d.annRet = (basis && d.implied!==null) ? annRet(d.implied, yearsOut(basis.label)) : null;
   return d;
 }
 
@@ -441,8 +587,9 @@ function recompute(){
   renderScreen(); renderMetrics(); renderPricing(); renderCharts(); updatePeCells();
 }
 function renderAll(){
-  renderTables(); renderBasis(); recompute(); renderSources();
+  renderTables(); renderBasis(); renderMethods(); recompute(); renderSources();
   $("extendBtn").disabled = S.fy.length===0 || S.fy.length>=5;
+  $("removeBtn").disabled = S.fy.length===0 || !S.fy[S.fy.length-1].ext;
 }
 
 function renderScreen(){
@@ -492,7 +639,7 @@ function renderTables(){
   /* annual: history (read-only) + estimates (inputs), one continuous timeline */
   const ab = $("annualBody");
   if(S.hist.length===0 && S.fy.length===0){
-    ab.innerHTML = '<tr><td colspan="6" class="tbl-empty">Fetch a ticker to load history and consensus.</td></tr>';
+    ab.innerHTML = '<tr><td colspan="8" class="tbl-empty">Fetch a ticker to load history and consensus.</td></tr>';
     return;
   }
   let html = "";
@@ -503,6 +650,7 @@ function renderTables(){
       <td>${fmt(r.eps)}</td><td><span class="yoy ${cls(yoy(r.eps,prev?prev.eps:null))}">${prev?pct(yoy(r.eps,prev.eps)):""}</span></td>
       <td class="pe" data-pe-arr="hist" data-pe-i="${i}">${peTxt(r.eps)}</td>
       <td>${fmt(r.revenueB,1)}</td><td><span class="yoy ${cls(yoy(r.revenueB,prev?prev.revenueB:null))}">${prev?pct(yoy(r.revenueB,prev.revenueB)):""}</span></td>
+      <td></td><td></td>
     </tr>`;
   });
   S.fy.forEach((r,i)=>{
@@ -516,6 +664,8 @@ function renderTables(){
       <td><input data-arr="fy" data-i="${i}" data-f="revenueB" value="${r.revenueB??""}"
            class="${r.revenueB!==r.rev0?'edited':''}" inputmode="decimal" aria-label="${r.label} revenue estimate"></td>
       <td><span class="yoy ${cls(yoy(r.revenueB,prev?prev.revenueB:null))}">${prev?pct(yoy(r.revenueB,prev.revenueB)):""}</span></td>
+      <td class="impl" data-impl-i="${i}"></td>
+      <td class="annret" data-ret-i="${i}"></td>
     </tr>`;
   });
   ab.innerHTML = html;
@@ -534,6 +684,18 @@ function updatePeCells(){
     const r = peArr==="hist" ? S.hist[peI] : S.fy[peI];
     if(r) td.textContent = peTxt(r.eps);
   });
+  /* implied price + annualized return per estimate year (active method) */
+  document.querySelectorAll("td.impl").forEach(td=>{
+    const r = S.fy[td.dataset.implI];
+    const px = r ? impliedFor(r) : null;
+    td.textContent = px!==null ? fmt(px) : "—";
+  });
+  document.querySelectorAll("td.annret").forEach(td=>{
+    const r = S.fy[td.dataset.retI];
+    const px = r ? impliedFor(r) : null;
+    const g = (r && px!==null) ? annRet(px, yearsOut(r.label)) : null;
+    td.innerHTML = g!==null ? `<span class="yoy ${cls(g)}">${pct(g)}</span>` : "—";
+  });
 }
 
 function onEditLive(e){
@@ -542,14 +704,34 @@ function onEditLive(e){
   e.target.classList.toggle("edited", S.fy[i][f]!==(f==="eps"?S.fy[i].eps0:S.fy[i].rev0));
   recompute(); // pricing engine, metrics, charts, P/E column update immediately
 }
-function onEditCommit(){ renderTables(); renderBasis(); }
+function onEditCommit(){ renderTables(); renderBasis(); renderMethods(); updatePeCells(); }
 function onResetCell(e){
   const {arr,i,f} = e.target.dataset;
   S.fy[i][f] = (f==="eps") ? S.fy[i].eps0 : S.fy[i].rev0;
-  renderTables(); renderBasis(); recompute();
+  renderTables(); renderBasis(); renderMethods(); recompute();
 }
 
 /* ---------- pricing ---------- */
+function renderMethods(){
+  const wrap = $("methodBtns");
+  const avail = {
+    pe: true,
+    ps: sharesOut()!==null,
+    peg: epsCagr()!==null && epsCagr()>0
+  };
+  if(!avail[S.method]) S.method = "pe";
+  wrap.innerHTML = Object.entries(METHODS).map(([id,m])=>
+    `<button class="${id===S.method?'active':''}" data-m="${id}" ${avail[id]?"":"disabled"}>${m.name}</button>`).join("");
+  wrap.querySelectorAll("button").forEach(b=>b.addEventListener("click",()=>{
+    S.method = b.dataset.m; renderMethods(); recompute();
+  }));
+  const cfg = METHODS[S.method], fader = $("peFader");
+  fader.min = cfg.min; fader.max = cfg.max; fader.step = cfg.step;
+  fader.value = S[cfg.key];
+  fader.setAttribute("aria-label", cfg.lbl);
+  $("faderLbl").textContent = cfg.lbl;
+}
+
 function renderBasis(){
   const wrap = $("basisBtns");
   if(S.fy.length===0){ wrap.innerHTML = '<button disabled>no data</button>'; return; }
@@ -563,11 +745,21 @@ function renderBasis(){
 
 function renderPricing(){
   const d = derived();
-  $("peVal").textContent = S.targetPE.toFixed(1)+"×";
-  if(d.basis && d.basis.eps){
-    $("calcLine").innerHTML = `${S.targetPE.toFixed(1)}× × ${d.basis.label} EPS <b>${fmt(d.basis.eps)}</b> = ${S.currency}${fmt(d.implied)}`;
+  const cfg = METHODS[S.method];
+  $("peVal").textContent = cfg.fmtV(S[cfg.key]);
+  const b = d.basis;
+  if(b && d.implied!==null){
+    if(S.method==="pe"){
+      $("calcLine").innerHTML = `${S.targetPE.toFixed(1)}× × ${b.label} EPS <b>${fmt(b.eps)}</b> = ${S.currency}${fmt(d.implied)}`;
+    }else if(S.method==="ps"){
+      const rps = b.revenueB*1e9/sharesOut();
+      $("calcLine").innerHTML = `${S.targetPS.toFixed(2)}× × ${b.label} rev/sh <b>${fmt(rps)}</b> = ${S.currency}${fmt(d.implied)}`;
+    }else{
+      const g = epsCagr();
+      $("calcLine").innerHTML = `PEG ${S.targetPEG.toFixed(2)} × growth <b>${fmt(g,1)}%</b> → P/E ${fmt(S.targetPEG*g,1)}× × EPS <b>${fmt(b.eps)}</b> = ${S.currency}${fmt(d.implied)}`;
+    }
   } else {
-    $("calcLine").textContent = "implied = target P/E × basis-year EPS";
+    $("calcLine").textContent = "implied = target multiple × basis-year fundamentals";
   }
   $("impliedPx").textContent = d.implied!==null ? S.currency+fmt(d.implied) : "—";
   const bar = $("gaugeBar");
@@ -578,7 +770,8 @@ function renderPricing(){
   }else{
     bar.style.width=(-clamped/2)+"%"; bar.style.left=(50+clamped/2)+"%"; bar.style.background="var(--red)";
   }
-  $("upsideV").textContent = pct(d.upside)+" vs. current";
+  const ann = d.annRet!==null && b ? " · "+pct(d.annRet)+"/yr ("+yearsOut(b.label)+"y)" : "";
+  $("upsideV").textContent = pct(d.upside)+" vs. current"+ann;
   $("upsideV").className = "upside-v "+(d.upside>=0?"up":"dn");
 }
 
@@ -702,7 +895,10 @@ function renderSources(){
 /* ============ wiring ============ */
 $("fetchBtn").addEventListener("click", doFetch);
 $("ticker").addEventListener("keydown", e=>{ if(e.key==="Enter") doFetch(); });
-$("peFader").addEventListener("input", e=>{ S.targetPE = Number(e.target.value); renderPricing(); });
+$("peFader").addEventListener("input", e=>{
+  S[METHODS[S.method].key] = Number(e.target.value);
+  renderPricing(); updatePeCells();
+});
 $("pxOverride").addEventListener("input", e=>{
   const v = num(e.target.value);
   S.price = (v!==null) ? v : S.priceFetched;
@@ -710,6 +906,7 @@ $("pxOverride").addEventListener("input", e=>{
   recompute();
 });
 $("extendBtn").addEventListener("click", extendFY);
+$("removeBtn").addEventListener("click", removeFY);
 
 renderAll();
 </script>
